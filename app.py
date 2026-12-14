@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import html
 import io
 import json
 import logging
@@ -773,6 +774,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   <meta property="og:title" content="SentinelAudit — Multi-Agent Code Security Audit Agent" />
   <meta property="og:description" content="Multi-agent static security audit with deterministic AST taint tracing, cross-unit attack path chaining, and automated Skeptic disproof." />
   <meta property="og:type" content="website" />
+  __GOOGLE_VERIFICATION_META__
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M12 2L4 5.5V11.5C4 16.8 7.4 21.4 12 23C16.6 21.4 20 16.8 20 11.5V5.5L12 2Z' stroke='%236366f1' stroke-width='2' fill='%230f172a'/%3E%3Cpath d='M9.5 12.2L11.3 14L15 10' stroke='%2338bdf8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <style>
     :root, [data-theme="dark"] {
@@ -2088,34 +2090,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
             return;
           }
           authState = { authenticated: true, user: data.user, recent_runs: data.recent_runs || [] };
-          async function handleUpgradeToPro() {
-        if (!authState || !authState.authenticated) {
-          openAuthModal();
-          return;
-        }
-        clearError();
-        try {
-          const resp = await fetch("/api/billing/upgrade", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({})
-          });
-          const data = await resp.json();
-          if (!resp.ok) {
-            throw new Error(data.detail || "Upgrade failed.");
-          }
-          authState = { authenticated: true, user: data.user, recent_runs: data.recent_runs || authState.recent_runs || [] };
           renderAuthUI();
-          if (selectedZipFile) setSelectedZip(selectedZipFile);
-        } catch (err) {
-          showError(err.message || String(err));
-        }
-      }
-
-      on(byId("inline-upgrade-btn"), "click", handleUpgradeToPro);
-      on(byId("modal-upgrade-btn"), "click", handleUpgradeToPro);
-
-      renderAuthUI();
           closeAuthModal();
         } catch (err) {
           if (authErrorBox) {
@@ -2146,34 +2121,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
             throw new Error(data.detail || "Verification failed.");
           }
           authState = { authenticated: true, user: data.user, recent_runs: data.recent_runs || [] };
-          async function handleUpgradeToPro() {
-        if (!authState || !authState.authenticated) {
-          openAuthModal();
-          return;
-        }
-        clearError();
-        try {
-          const resp = await fetch("/api/billing/upgrade", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({})
-          });
-          const data = await resp.json();
-          if (!resp.ok) {
-            throw new Error(data.detail || "Upgrade failed.");
-          }
-          authState = { authenticated: true, user: data.user, recent_runs: data.recent_runs || authState.recent_runs || [] };
           renderAuthUI();
-          if (selectedZipFile) setSelectedZip(selectedZipFile);
-        } catch (err) {
-          showError(err.message || String(err));
-        }
-      }
-
-      on(byId("inline-upgrade-btn"), "click", handleUpgradeToPro);
-      on(byId("modal-upgrade-btn"), "click", handleUpgradeToPro);
-
-      renderAuthUI();
           closeAuthModal();
         } catch (err) {
           if (authVerifyErrorBox) {
@@ -2236,11 +2184,30 @@ def index(request: Request, db: Session = Depends(get_db)) -> HTMLResponse:
     else:
         initial_auth = {"authenticated": False, "user": None, "recent_runs": []}
 
-    rendered = _BASE_HTML_PAGE.replace(
-        "__INITIAL_AUTH_JSON__",
-        json.dumps(initial_auth).replace("</", "<\\/"),
+    gsc_token = os.getenv("GOOGLE_SITE_VERIFICATION", "").strip()
+    gsc_meta = (
+        f'<meta name="google-site-verification" content="{html.escape(gsc_token, quote=True)}" />'
+        if gsc_token
+        else ""
+    )
+
+    rendered = (
+        _BASE_HTML_PAGE.replace(
+            "__INITIAL_AUTH_JSON__",
+            json.dumps(initial_auth).replace("</", "<\\/"),
+        ).replace("__GOOGLE_VERIFICATION_META__", gsc_meta)
     )
     return HTMLResponse(content=rendered)
+
+
+@app.get("/google{token}.html", response_class=PlainTextResponse)
+def google_verification_file(token: str) -> PlainTextResponse:
+    """Serve Google Search Console HTML verification file when configured via env var."""
+    expected = os.getenv("GOOGLE_SITE_VERIFICATION_FILE", "").strip()
+    requested = f"google{token}.html"
+    if not expected or expected != requested:
+        raise HTTPException(status_code=404, detail="Not found")
+    return PlainTextResponse(content=f"google-site-verification: {requested}")
 
 
 @app.get("/favicon.ico", status_code=204)

@@ -157,6 +157,22 @@ def test_seo_meta_and_crawl_routes() -> None:
     assert 'rel="icon"' in home.text
 
 
+def test_google_search_console_verification_hooks(monkeypatch) -> None:
+    monkeypatch.setenv("GOOGLE_SITE_VERIFICATION", "test-gsc-token-123")
+    monkeypatch.setenv("GOOGLE_SITE_VERIFICATION_FILE", "googleabc123.html")
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert '<meta name="google-site-verification" content="test-gsc-token-123" />' in home.text
+
+    file_ok = client.get("/googleabc123.html")
+    assert file_ok.status_code == 200
+    assert file_ok.text == "google-site-verification: googleabc123.html"
+
+    file_miss = client.get("/googleother999.html")
+    assert file_miss.status_code == 404
+
+
 def test_inline_script_has_valid_js_presets_and_syntax() -> None:
     import json
     import re
