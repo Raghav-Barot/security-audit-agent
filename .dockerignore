@@ -1,0 +1,11 @@
+.venv/
+venv/
+.git/
+__pycache__/
+.pytest_cache/
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+artifacts/
