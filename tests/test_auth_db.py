@@ -220,3 +220,57 @@ def test_audit_runs_persist_for_authenticated_and_guest_users(auth_client: TestC
         assert all_runs[0].user_id is None
         assert all_runs[1].user_id == user.id
         assert all_runs[2].user_id == user.id
+
+
+def test_verification_code_uses_resend_https_api_when_configured(
+    auth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import urllib.request
+
+    sent_requests: list[dict[str, object]] = []
+
+    class _DummyResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return b'{"id":"email_123"}'
+
+    def _fake_urlopen(req, timeout=10):
+        sent_requests.append(
+            {
+                "url": req.full_url,
+                "auth": req.get_header("Authorization"),
+                "body": json.loads(req.data.decode("utf-8")),
+            }
+        )
+        return _DummyResponse()
+
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key_123")
+    monkeypatch.setenv("EMAIL_FROM", "SentinelAudit <onboarding@resend.dev>")
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    auth_client.post(
+        "/api/auth/register",
+        json={"email": "resend_user@example.com", "password": "ResendPass123!"},
+    )
+    auth_client.post("/api/auth/logout")
+
+    resp = auth_client.post(
+        "/api/auth/login",
+        json={"email": "resend_user@example.com", "password": "ResendPass123!"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["verification_required"] is True
+    assert len(sent_requests) == 1
+    assert sent_requests[0]["url"] == "https://api.resend.com/emails"
+    assert sent_requests[0]["auth"] == "Bearer re_test_key_123"
+    body = sent_requests[0]["body"]
+    assert isinstance(body, dict)
+    assert body["to"] == ["resend_user@example.com"]
+    assert "6-digit verification code" in str(body["subject"])

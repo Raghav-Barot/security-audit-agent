@@ -14,6 +14,8 @@ import shutil
 import smtplib
 import stat
 import tempfile
+import urllib.error
+import urllib.request
 import zipfile
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -114,37 +116,104 @@ def _hash_verification_code(challenge_id: str, code: str) -> str:
 
 
 def _deliver_verification_code(email: str, code: str, challenge_id: str) -> None:
-    """Send 6-digit verification code via SMTP if configured, otherwise log to dev console."""
+    """Send 6-digit verification code via Resend/SendGrid HTTPS API or SMTP, else log in dev mode."""
+    subject = "Your SentinelAudit 6-digit verification code"
+    text_body = (
+        f"Your SentinelAudit verification code is: {code}\n\n"
+        f"This code expires in {VERIFICATION_CODE_TTL_MINUTES} minutes."
+    )
+    sender = (
+        os.getenv("EMAIL_FROM", "").strip()
+        or os.getenv("SMTP_FROM", "").strip()
+        or os.getenv("SMTP_USER", "").strip()
+        or "no-reply@sentinelaudit.local"
+    )
+
+    resend_key = os.getenv("RESEND_API_KEY", "").strip()
+    if resend_key:
+        payload = json.dumps(
+            {"from": sender, "to": [email], "subject": subject, "text": text_body}
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {resend_key}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+            print(f"[auth-email] Sent verification code via Resend to {email} (challenge_id={challenge_id})")
+            return
+        except Exception as exc:
+            logger.exception("Resend delivery failed for %s: %s", email, exc)
+            print(f"[auth-email-error] Resend delivery failed for {email}: {exc}")
+            raise HTTPException(status_code=502, detail="Failed to send verification email via Resend.") from exc
+
+    sendgrid_key = os.getenv("SENDGRID_API_KEY", "").strip()
+    if sendgrid_key:
+        payload = json.dumps(
+            {
+                "personalizations": [{"to": [{"email": email}]}],
+                "from": {"email": sender},
+                "subject": subject,
+                "content": [{"type": "text/plain", "value": text_body}],
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.sendgrid.com/v3/mail/send",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {sendgrid_key}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+            print(f"[auth-email] Sent verification code via SendGrid to {email} (challenge_id={challenge_id})")
+            return
+        except Exception as exc:
+            logger.exception("SendGrid delivery failed for %s: %s", email, exc)
+            print(f"[auth-email-error] SendGrid delivery failed for {email}: {exc}")
+            raise HTTPException(status_code=502, detail="Failed to send verification email via SendGrid.") from exc
+
     smtp_host = os.getenv("SMTP_HOST", "").strip()
     if smtp_host:
         smtp_port = int(os.getenv("SMTP_PORT", "587"))
         smtp_user = os.getenv("SMTP_USER", "").strip()
         smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
-        smtp_from = os.getenv("SMTP_FROM", smtp_user or "no-reply@sentinelaudit.local").strip()
         use_ssl = os.getenv("SMTP_USE_SSL", "").strip().lower() in {"1", "true", "yes"}
 
         msg = EmailMessage()
-        msg["Subject"] = "Your SentinelAudit 6-digit verification code"
-        msg["From"] = smtp_from
+        msg["Subject"] = subject
+        msg["From"] = sender
         msg["To"] = email
-        msg.set_content(
-            f"Your SentinelAudit verification code is: {code}\n\n"
-            f"This code expires in {VERIFICATION_CODE_TTL_MINUTES} minutes."
-        )
+        msg.set_content(text_body)
 
-        if use_ssl:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10) as server:
-                if smtp_user and smtp_password:
-                    server.login(smtp_user, smtp_password)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
-                if os.getenv("SMTP_STARTTLS", "true").strip().lower() in {"1", "true", "yes"}:
-                    server.starttls()
-                if smtp_user and smtp_password:
-                    server.login(smtp_user, smtp_password)
-                server.send_message(msg)
-        return
+        try:
+            if use_ssl:
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10) as server:
+                    if smtp_user and smtp_password:
+                        server.login(smtp_user, smtp_password)
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+                    if os.getenv("SMTP_STARTTLS", "true").strip().lower() in {"1", "true", "yes"}:
+                        server.starttls()
+                    if smtp_user and smtp_password:
+                        server.login(smtp_user, smtp_password)
+                    server.send_message(msg)
+            print(f"[auth-email] Sent verification code via SMTP ({smtp_host}) to {email} (challenge_id={challenge_id})")
+            return
+        except Exception as exc:
+            logger.exception("SMTP delivery failed for %s: %s", email, exc)
+            print(f"[auth-email-error] SMTP delivery failed for {email}: {exc}")
+            raise HTTPException(status_code=502, detail="Failed to send verification email via SMTP.") from exc
 
     print(f"[auth-dev] Verification code for {email} (challenge_id={challenge_id}): {code}")
     logger.info("Verification code issued for %s (challenge_id=%s): %s", email, challenge_id, code)
